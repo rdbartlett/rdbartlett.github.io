@@ -356,11 +356,12 @@
       display: grid;
       grid-template-columns: 74px minmax(0, 1fr);
       min-width: 0;
+      overflow: hidden;
       border: 1px solid var(--line);
       border-radius: 12px;
       background: #ffffff;
     }
-    .workout-progress-labels { position: relative; border-right: 1px solid var(--line); background: #ffffff; border-radius: 12px 0 0 12px; }
+    .workout-progress-labels { position: relative; border-right: 1px solid var(--line); background: #ffffff; }
     .workout-progress-label {
       position: absolute;
       right: 10px;
@@ -385,21 +386,20 @@
     .workout-progress-canvas .progress-date { fill: #98a2b3; font: 10px/1 ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
     .workout-progress-canvas .progress-hover-line { stroke: #98a2b3; stroke-width: 1; stroke-dasharray: 3 4; pointer-events: none; }
     .workout-progress-tooltip {
-      position: absolute;
-      z-index: 5;
-      min-width: 220px;
-      padding: 9px 11px;
-      border: 1px solid #d0d5dd;
-      border-radius: 9px;
+      grid-column: 1 / -1;
+      display: grid;
+      grid-template-columns: minmax(92px, 0.75fr) repeat(5, minmax(108px, 1fr));
+      gap: 8px 14px;
+      align-items: center;
+      padding: 9px 12px;
+      border-bottom: 1px solid var(--line);
       color: #344054;
-      background: rgba(255, 255, 255, 0.98);
-      box-shadow: 0 10px 30px rgba(16, 24, 40, 0.12);
+      background: #ffffff;
       font-size: 0.71rem;
       line-height: 1.45;
-      pointer-events: none;
     }
-    .workout-progress-tooltip strong { display: block; margin-bottom: 4px; color: var(--ink); font-size: 0.72rem; }
-    .workout-progress-tooltip span { display: block; white-space: nowrap; }
+    .workout-progress-tooltip strong { color: var(--ink); font-size: 0.72rem; }
+    .workout-progress-tooltip span { min-width: 0; white-space: nowrap; }
     .progress-empty { margin: 20px 0 18px !important; color: var(--muted); font-size: 0.82rem; text-align: center; }
     .workout-remove {
       padding: 4px 8px;
@@ -735,6 +735,8 @@
       .workout-console-log .workout-form { grid-template-columns: 1fr 1fr; }
       .workout-console-log .workout-field--exercise { grid-column: 1 / -1; }
       .workout-console-log .workout-submit { grid-column: auto; }
+      .workout-progress-tooltip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .workout-progress-tooltip strong { grid-column: 1 / -1; }
     }
 
     @media (max-width: 430px) {
@@ -1536,19 +1538,43 @@
           return match ? { sets: Number(match[1]), reps: Number(match[2]) } : null;
         };
         const laneEntries = new Map(lanes.map(lane => [lane.key, []]));
+        const dailyEntries = new Map();
         for (const entry of validEntries) {
           const sets = Number.isInteger(entry.sets) ? entry.sets : 1;
           const time = new Date(`${entry.date}T00:00:00`).getTime();
           const guided = stageByExercise.get(entry.exercise.toLocaleLowerCase());
           if (guided) {
             const target = targetOf(guided.stage.standard) || { sets: 1, reps: Math.max(1, entry.reps) };
-            const readiness = Math.min(1, (sets * entry.reps) / (target.sets * target.reps));
-            const position = Math.max(0.04, Math.min(2, guided.stage.stage - guided.lane.baseStage + readiness));
-            laneEntries.get(guided.lane.key).push({ ...entry, sets, time, position, stage: guided.stage.stage, target });
+            const key = `${guided.lane.key}\u0000${entry.date}\u0000${guided.stage.stage}`;
+            const existing = dailyEntries.get(key);
+            if (existing) {
+              existing.sets += sets;
+              existing.total += sets * entry.reps;
+              existing.sameReps = existing.sameReps && existing.reps === entry.reps;
+            } else {
+              dailyEntries.set(key, { ...entry, laneKey: guided.lane.key, sets, total: sets * entry.reps, time, stage: guided.stage.stage, target, sameReps: true, baseStage: guided.lane.baseStage });
+            }
           } else {
             const custom = lanes.find(lane => lane.custom && lane.name.toLocaleLowerCase() === entry.exercise.toLocaleLowerCase());
-            if (custom) laneEntries.get(custom.key).push({ ...entry, sets, time, total: sets * entry.reps });
+            if (custom) {
+              const key = `${custom.key}\u0000${entry.date}`;
+              const existing = dailyEntries.get(key);
+              if (existing) {
+                existing.sets += sets;
+                existing.total += sets * entry.reps;
+                existing.sameReps = existing.sameReps && existing.reps === entry.reps;
+              } else {
+                dailyEntries.set(key, { ...entry, laneKey: custom.key, sets, total: sets * entry.reps, time, sameReps: true });
+              }
+            }
           }
+        }
+        for (const point of dailyEntries.values()) {
+          if (Number.isInteger(point.stage)) {
+            const readiness = Math.min(1, point.total / (point.target.sets * point.target.reps));
+            point.position = Math.max(0.04, Math.min(2, point.stage - point.baseStage + readiness));
+          }
+          laneEntries.get(point.laneKey).push(point);
         }
         for (const points of laneEntries.values()) points.sort((a, b) => a.time - b.time || Number(a.id) - Number(b.id));
 
@@ -1560,8 +1586,7 @@
         const domainEnd = Math.max(latestTime, domainStart + 55 * day);
         const totalDays = Math.max(56, Math.round((domainEnd - domainStart) / day) + 1);
 
-        progress.innerHTML = `<div class="workout-progress-chart"><div class="workout-progress-labels" aria-hidden="true"></div><div class="workout-progress-scroll"><div class="workout-progress-canvas"></div></div><div class="workout-progress-tooltip" hidden></div></div>`;
-        const root = progress.querySelector(".workout-progress-chart");
+        progress.innerHTML = `<div class="workout-progress-chart"><div class="workout-progress-tooltip"></div><div class="workout-progress-labels" aria-hidden="true"></div><div class="workout-progress-scroll"><div class="workout-progress-canvas"></div></div></div>`;
         const labels = progress.querySelector(".workout-progress-labels");
         const scroll = progress.querySelector(".workout-progress-scroll");
         const canvas = progress.querySelector(".workout-progress-canvas");
@@ -1575,6 +1600,20 @@
         };
         let drawn = false;
         let lastViewport = 0;
+        let selectedTime = validEntries.length ? Math.max(...validEntries.map(entry => new Date(`${entry.date}T00:00:00`).getTime())) : today.getTime();
+
+        function updateSummary(time) {
+          selectedTime = time;
+          const rows = guidedLanes.map(lane => {
+            const point = laneEntries.get(lane.key).filter(candidate => candidate.time <= time).at(-1);
+            if (!point) return `<span>${escapeHtml(lane.label)} · —</span>`;
+            const current = point.sameReps ? `${point.sets}×${point.reps}` : `${point.total} total`;
+            return `<span>${escapeHtml(lane.label)} · S${point.stage} · ${escapeHtml(current)} / ${point.target.sets}×${point.target.reps}</span>`;
+          }).join("");
+          tooltip.innerHTML = `<strong>${escapeHtml(displayDate(new Date(time).toLocaleDateString("en-CA")))}</strong>${rows}`;
+        }
+
+        updateSummary(selectedTime);
 
         function drawChart() {
           const oldMax = Math.max(0, scroll.scrollWidth - scroll.clientWidth);
@@ -1632,7 +1671,7 @@
             for (const point of points) svg.append(svgElement("circle", { class: `progress-ping${lane.custom ? " progress-custom-ping" : ""}`, cx: x(point.time), cy: laneY(index, point.position), r: 3.2 }));
           });
 
-          const hoverLine = svgElement("line", { class: "progress-hover-line", y1: top, y2: height - bottom + 3, hidden: "" });
+          const hoverLine = svgElement("line", { class: "progress-hover-line", x1: x(selectedTime), x2: x(selectedTime), y1: top, y2: height - bottom + 3 });
           svg.append(hoverLine);
           const hitArea = svgElement("rect", { x: 0, y: top, width, height: height - top - bottom + 3, fill: "transparent" });
           svg.append(hitArea);
@@ -1640,23 +1679,10 @@
             const rect = svg.getBoundingClientRect();
             const localX = Math.max(0, Math.min(width, (event.clientX - rect.left) * width / rect.width));
             const time = domainStart + (localX / width) * (domainEnd - domainStart);
-            hoverLine.removeAttribute("hidden");
             hoverLine.setAttribute("x1", localX);
             hoverLine.setAttribute("x2", localX);
-            const rows = guidedLanes.map(lane => {
-              const point = laneEntries.get(lane.key).filter(candidate => candidate.time <= time).at(-1);
-              if (!point) return `<span>${escapeHtml(lane.label)} · —</span>`;
-              return `<span>${escapeHtml(lane.label)} · S${point.stage} · ${point.sets}×${point.reps} / ${point.target.sets}×${point.target.reps}</span>`;
-            }).join("");
-            tooltip.innerHTML = `<strong>${escapeHtml(displayDate(new Date(time).toLocaleDateString("en-CA")))}</strong>${rows}`;
-            tooltip.hidden = false;
-            const rootRect = root.getBoundingClientRect();
-            const tooltipWidth = tooltip.offsetWidth;
-            const left = Math.max(8, Math.min(rootRect.width - tooltipWidth - 8, event.clientX - rootRect.left + 12));
-            tooltip.style.left = `${left}px`;
-            tooltip.style.top = `${Math.max(8, event.clientY - rootRect.top - tooltip.offsetHeight - 12)}px`;
+            updateSummary(time);
           });
-          hitArea.addEventListener("pointerleave", () => { hoverLine.setAttribute("hidden", ""); tooltip.hidden = true; });
           canvas.replaceChildren(svg);
           canvas.style.width = `${width}px`;
           if (!drawn) scroll.scrollLeft = Math.max(0, scroll.scrollWidth - scroll.clientWidth);
@@ -1667,7 +1693,6 @@
         drawChart();
         const observer = new ResizeObserver(drawChart);
         observer.observe(scroll);
-        scroll.addEventListener("scroll", () => { tooltip.hidden = true; });
         documentEl._workoutProgressObserver = observer;
       }
 
